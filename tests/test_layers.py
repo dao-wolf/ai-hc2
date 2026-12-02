@@ -102,7 +102,11 @@ def _modules_imported_by(node: ast.AST, known: frozenset[str]) -> list[str]:
     """The modules one statement imports, or none if it is not an import."""
     if isinstance(node, ast.Import):
         return [alias.name for alias in node.names]
-    if not isinstance(node, ast.ImportFrom) or node.level != 0 or not node.module:
+    if not isinstance(node, ast.ImportFrom):
+        return []
+    if node.level != 0:
+        return []
+    if not node.module:
         return []
     return [_from_import_target(node.module, a.name, known) for a in node.names]
 
