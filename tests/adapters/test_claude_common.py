@@ -125,13 +125,13 @@ class ProcessTests(unittest.TestCase):
 
     def test_ps_is_light_bounded_and_failure_is_reported(self) -> None:
         with mock.patch(
-            "hc2.adapters.claude_common.subprocess.run",
-            side_effect=subprocess.TimeoutExpired("ps", 2),
+            "subprocess.run", side_effect=subprocess.TimeoutExpired("ps", 2)
         ) as run:
             self.assertIsNone(common.probe_processes([os.getpid()]))
         kwargs = run.call_args.kwargs
         self.assertEqual(kwargs["timeout"], common.PS_TIMEOUT_SECONDS)
         self.assertNotIn("shell", kwargs)
+        self.assertEqual(kwargs["env"], {"LC_ALL": "C", "PATH": "/bin:/usr/bin"})
         self.assertEqual(run.call_args.args[0][:2], ["ps", "-p"])
 
 

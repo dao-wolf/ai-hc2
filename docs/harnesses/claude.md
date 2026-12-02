@@ -37,7 +37,7 @@ Each session carries `field_sources`: one entry per field that has a value, sayi
 - A session is marked `confidential` when its folder is, or is inside, one of `ctx.confidential_folders`. The folder is returned as a raw path, because the core redacts it later. The adapter drops the title of a confidential session, so a title cannot leak if a later stage forgets to mask it.
 - For CLI sessions, a project folder name in `~/.claude/projects` that starts like the encoded name of a confidential folder also counts. Claude builds that name by turning every symbol in the working folder into a dash. This catches a transcript with no readable `cwd`. It can mark a sibling folder with a similar name too, which is the safe way to be wrong.
 - Problems are plain sentences with counts and no paths, file names or ids.
-- Nothing is written, no binary is run, and there is no network use. The only child process is one `ps` call with a 2 second timeout.
+- Nothing is written, no binary is run, and there is no network use. The only child process is one `ps` call with a 2 second timeout, run through the same read-only guard as the resource collectors.
 
 ## Claude Code CLI (`claude-code-cli`)
 
