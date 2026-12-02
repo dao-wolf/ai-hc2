@@ -92,21 +92,38 @@ def layer_of(module: str) -> int | None:
     return LAYER_OF.get(parts[1])
 
 
+def _from_import_target(module: str, name: str, known: frozenset[str]) -> str:
+    """`from hc2 import paths` imports `hc2.paths` when that module exists."""
+    deeper = f"{module}.{name}"
+    return deeper if deeper in known else module
+
+
+def _modules_imported_by(node: ast.AST, known: frozenset[str]) -> list[str]:
+    """The modules one statement imports, or none if it is not an import."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if not isinstance(node, ast.ImportFrom) or node.level != 0 or not node.module:
+        return []
+    return [_from_import_target(node.module, a.name, known) for a in node.names]
+
+
 def imported_modules(tree: ast.AST, known: frozenset[str]) -> list[tuple[str, int]]:
     """Every module a file imports, with its line, however deep the import sits.
 
-    `from hc2 import paths` imports `hc2.paths` when that module exists, so the
-    names after `from hc2 import` are resolved against `known`.
+    The names after `from hc2 import` are resolved against `known`.
     """
-    found: list[tuple[str, int]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            found.extend((alias.name, node.lineno) for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            for alias in node.names:
-                deeper = f"{node.module}.{alias.name}"
-                found.append((deeper if deeper in known else node.module, node.lineno))
-    return found
+    return [
+        (name, getattr(node, "lineno", 0))
+        for node in ast.walk(tree)
+        for name in _modules_imported_by(node, known)
+    ]
+
+
+def _points_inward(importer: str, imported: str) -> bool:
+    here, there = layer_of(importer), layer_of(imported)
+    if here is None or there is None:
+        return False
+    return here < there
 
 
 def inward_imports(
@@ -118,31 +135,31 @@ def inward_imports(
     (importing module, line) to (importing module, imported module).
     """
     known = frozenset(sources)
-    found: dict[tuple[str, int], tuple[str, str]] = {}
-    for module, text in sources.items():
-        here = layer_of(module)
-        if here is None:
-            continue
-        for target, line in imported_modules(ast.parse(text), known):
-            there = layer_of(target)
-            if there is not None and here < there:
-                found[(module, line)] = (module, target)
-    return found
+    return {
+        (module, line): (module, target)
+        for module, text in sources.items()
+        for target, line in imported_modules(ast.parse(text), known)
+        if _points_inward(module, target)
+    }
+
+
+def _reaches_outside(target: str) -> bool:
+    """True for an import of a module that reaches outside, or that is not ours."""
+    root = target.split(".")[0]
+    if root in OUTSIDE_WORLD:
+        return True
+    return root != "hc2" and root not in sys.stdlib_module_names
 
 
 def outside_world_imports(sources: Mapping[str, str]) -> list[tuple[str, int, str]]:
     """Inner-layer imports of modules that reach outside, or that are not ours."""
-    found = []
-    for module, text in sources.items():
-        if layer_of(module) not in (DOMAIN, USE_CASES):
-            continue
-        for target, line in imported_modules(ast.parse(text), frozenset()):
-            root = target.split(".")[0]
-            if root in OUTSIDE_WORLD or (
-                root not in sys.stdlib_module_names and root != "hc2"
-            ):
-                found.append((module, line, target))
-    return found
+    return [
+        (module, line, target)
+        for module, text in sources.items()
+        if layer_of(module) in (DOMAIN, USE_CASES)
+        for target, line in imported_modules(ast.parse(text), frozenset())
+        if _reaches_outside(target)
+    ]
 
 
 def _docstring_ids(tree: ast.AST) -> set[int]:
@@ -171,19 +188,29 @@ def _name_in(node: ast.AST, docstrings: set[int]) -> str | None:
     return None
 
 
+def _vendor_word(name: str | None) -> str | None:
+    hit = VENDOR_WORDS.search(name or "")
+    return hit.group(0) if hit else None
+
+
+def _vendor_hits(tree: ast.AST) -> list[tuple[int, str]]:
+    """The (line, word) of each vendor name in a file, docstrings aside."""
+    docstrings = _docstring_ids(tree)
+    words = [
+        (getattr(node, "lineno", 0), _vendor_word(_name_in(node, docstrings)))
+        for node in ast.walk(tree)
+    ]
+    return [(line, word) for line, word in words if word]
+
+
 def vendor_names(sources: Mapping[str, str]) -> list[tuple[str, int, str]]:
     """Vendor, harness or model names in inner-layer code, docstrings aside."""
-    found = []
-    for module, text in sources.items():
-        if layer_of(module) not in (DOMAIN, USE_CASES):
-            continue
-        tree = ast.parse(text)
-        docstrings = _docstring_ids(tree)
-        for node in ast.walk(tree):
-            name = _name_in(node, docstrings)
-            hit = VENDOR_WORDS.search(name) if name else None
-            if hit:
-                found.append((module, getattr(node, "lineno", 0), hit.group(0)))
+    found = [
+        (module, line, word)
+        for module, text in sources.items()
+        if layer_of(module) in (DOMAIN, USE_CASES)
+        for line, word in _vendor_hits(ast.parse(text))
+    ]
     return sorted(found, key=lambda item: (item[0], item[1]))
 
 
