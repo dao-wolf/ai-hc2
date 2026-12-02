@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import ast
 import json
+import os
 import unittest
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from pathlib import Path
+from unittest import mock
 
+from hc2.adapters import claude_common
 from hc2.adapters.base import ProcessSignature
 from hc2.collect import PS_ARGV, UnsafeCommandError, assert_read_only, run_command
 from hc2.collect import processes as P
@@ -352,6 +357,55 @@ class NeverReadEnvironmentsTests(unittest.TestCase):
             self.assertNotIn('"eww"', text.replace('arg == "eww"', ""))
             self.assertNotIn('"-E"', text)
             self.assertNotIn("environ", text.replace("environment", ""))
+
+    def test_only_the_collect_package_starts_commands(self) -> None:
+        """Every command goes through `run_command`, so the guard sees it."""
+        package = Path(P.__file__).resolve().parent.parent
+        allowed = package / "collect" / "__init__.py"
+        found = []
+        for source in sorted(package.rglob("*.py")):
+            if source == allowed:
+                continue
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+                names: list[str] = []
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    names = [node.module]
+                if any(name.split(".")[0] == "subprocess" for name in names):
+                    found.append(f"{source.relative_to(package)}:{node.lineno}")
+        self.assertEqual(found, [])
+
+    def test_the_session_probe_runs_only_what_the_guard_allows(self) -> None:
+        pid = os.getpid()
+        with mock.patch("subprocess.run", side_effect=OSError) as run:
+            self.assertIsNone(claude_common.probe_processes([pid]))
+        run.assert_called_once()
+        argv = run.call_args.args[0]
+        self.assertEqual(argv, ["ps", "-p", str(pid), "-o", "pid=,lstart=,comm="])
+        assert_read_only(argv)
+
+    def test_the_guard_allows_only_the_exact_session_probe(self) -> None:
+        probe = ["ps", "-p", "12,345", "-o", "pid=,lstart=,comm="]
+        assert_read_only(probe)
+        assert_read_only(["ps", "-p", "7", "-o", "pid=,lstart=,comm="])
+        bad = (
+            ["ps", "-p", "", "-o", "pid=,lstart=,comm="],
+            ["ps", "-p", "1,", "-o", "pid=,lstart=,comm="],
+            ["ps", "-p", "1;2", "-o", "pid=,lstart=,comm="],
+            ["ps", "-p", "-1", "-o", "pid=,lstart=,comm="],
+            ["ps", "-p", "1 2", "-o", "pid=,lstart=,comm="],
+            ["ps", "-p", "1", "-o", "pid=,command="],
+            ["ps", "-p", "1", "-o", "pid=,lstart=,comm=", "-E"],
+            ["ps", "-p", "1", "-o", "pid=,lstart=,comm=", "eww"],
+            ["ps", "-pE", "1", "-o", "pid=,lstart=,comm="],
+            ["ps", "-E", "-p", "1", "-o", "pid=,lstart=,comm="],
+            ["ps", "-p", "1", "-E"],
+            ["ps", "-p", "1"],
+        )
+        for argv in bad:
+            with self.subTest(argv=argv), self.assertRaises(UnsafeCommandError):
+                assert_read_only(argv)
 
 
 if __name__ == "__main__":

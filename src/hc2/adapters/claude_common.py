@@ -12,7 +12,6 @@ import json
 import os
 import plistlib
 import re
-import subprocess
 import threading
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -20,6 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import BinaryIO, Literal
 
+from hc2.collect import PS_PROBE_ENV, ps_probe_argv, run_command
 from hc2.model import (
     FieldSource,
     Install,
@@ -584,22 +584,15 @@ def parse_ps(output: str) -> dict[int, ProcessInfo]:
 
 
 def probe_processes(pids: Sequence[int]) -> dict[int, ProcessInfo] | None:
-    """Look up live processes with one light `ps` call (never a shell)."""
+    """Look up live processes with one light `ps` call (never a shell).
+
+    The call goes through `run_command`, so the read-only guard checks it.
+    """
     alive = [pid for pid in dict.fromkeys(pids) if _pid_exists(pid)]
     if not alive:
         return {}
-    try:
-        result = subprocess.run(
-            ["ps", "-p", ",".join(map(str, alive)), "-o", "pid=,lstart=,comm="],
-            capture_output=True,
-            text=True,
-            timeout=PS_TIMEOUT_SECONDS,
-            check=False,
-            env={"LC_ALL": "C", "PATH": "/bin:/usr/bin"},
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return parse_ps(result.stdout)
+    output = run_command(ps_probe_argv(alive), PS_TIMEOUT_SECONDS, env=PS_PROBE_ENV)
+    return None if output is None else parse_ps(output)
 
 
 @dataclass(frozen=True)
