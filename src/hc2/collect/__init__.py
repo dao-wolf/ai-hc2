@@ -53,6 +53,10 @@ def _is_ps_probe(argv: Sequence[str]) -> bool:
     )
 
 
+def _ps_is_allowed(argv: Sequence[str]) -> bool:
+    return tuple(argv) == PS_ARGV or _is_ps_probe(argv)
+
+
 class UnsafeCommandError(ValueError):
     """A collector tried to run something outside the read-only allow-list."""
 
@@ -70,7 +74,7 @@ def assert_read_only(argv: Sequence[str]) -> None:
     if program not in ALLOWED_PROGRAMS:
         raise UnsafeCommandError(f"{program} is not an allowed command")
     if program == "ps":
-        if tuple(argv) != PS_ARGV and not _is_ps_probe(argv):
+        if not _ps_is_allowed(argv):
             raise UnsafeCommandError("ps may only run with the fixed argument list")
         return
     for arg in argv[1:]:
