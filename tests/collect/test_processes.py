@@ -298,6 +298,25 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(len(P.ProcessIndex([a, b]).subtree(5)), 2)
 
 
+def _imported_modules(node: ast.AST) -> list[str]:
+    """The modules one statement imports, or none if it is not an import."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if isinstance(node, ast.ImportFrom) and node.module:
+        return [node.module]
+    return []
+
+
+def subprocess_import_lines(source: Path) -> list[int]:
+    """The lines of a file that import `subprocess`."""
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    return [
+        getattr(node, "lineno", 0)
+        for node in ast.walk(tree)
+        if any(name.split(".")[0] == "subprocess" for name in _imported_modules(node))
+    ]
+
+
 class NeverReadEnvironmentsTests(unittest.TestCase):
     """S-3: no collector may ask for a process environment."""
 
@@ -362,18 +381,12 @@ class NeverReadEnvironmentsTests(unittest.TestCase):
         """Every command goes through `run_command`, so the guard sees it."""
         package = Path(P.__file__).resolve().parent.parent
         allowed = package / "collect" / "__init__.py"
-        found = []
-        for source in sorted(package.rglob("*.py")):
-            if source == allowed:
-                continue
-            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
-                names: list[str] = []
-                if isinstance(node, ast.Import):
-                    names = [alias.name for alias in node.names]
-                elif isinstance(node, ast.ImportFrom) and node.module:
-                    names = [node.module]
-                if any(name.split(".")[0] == "subprocess" for name in names):
-                    found.append(f"{source.relative_to(package)}:{node.lineno}")
+        found = [
+            f"{source.relative_to(package)}:{line}"
+            for source in sorted(package.rglob("*.py"))
+            if source != allowed
+            for line in subprocess_import_lines(source)
+        ]
         self.assertEqual(found, [])
 
     def test_the_session_probe_runs_only_what_the_guard_allows(self) -> None:
